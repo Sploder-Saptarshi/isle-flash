@@ -27,9 +27,11 @@ MxResult MxSemaphore::Init(MxU32 p_initialCount, MxU32 p_maxCount)
 	MxResult result = FAILURE;
 
 	m_semaphore = SDL_CreateSemaphore(p_initialCount);
+#ifndef __wasi__ // single threaded: nothing waits, and SDL has no semaphores
 	if (!m_semaphore) {
 		goto done;
 	}
+#endif
 
 	result = SUCCESS;
 

@@ -1234,3 +1234,9 @@ else()
 endif()
 
 include(CPack)
+
+if (WASI)
+  # Flash build: the game is a wasm reactor that flash/ translates to C and links into a SWF.
+  target_sources(isle PRIVATE flash/src/platform.cpp)
+  target_link_options(isle PRIVATE -mexec-model=reactor -Wl,-z,stack-size=1048576)
+endif()

@@ -12,6 +12,10 @@
 #include <SDL3/SDL_log.h>
 #include <assert.h>
 
+#ifdef __wasi__
+static ma_engine* g_flashEngine = nullptr;
+#endif
+
 DECOMP_SIZE_ASSERT(MxSoundManager, 0x3c);
 
 // GLOBAL: LEGO1 0x10101420
@@ -51,6 +55,9 @@ void MxSoundManager::Init()
 // FUNCTION: BETA10 0x10132d89
 void MxSoundManager::Destroy(MxBool p_fromDestructor)
 {
+#ifdef __wasi__
+	g_flashEngine = nullptr;
+#endif
 	if (m_thread) {
 		m_thread->Terminate();
 		delete m_thread;
@@ -105,6 +112,9 @@ MxResult MxSoundManager::Create(MxU32 p_frequencyMS, MxBool p_createThread)
 	spec.format = SDL_AUDIO_F32;
 	spec.channels = ma_engine_get_channels(m_engine);
 
+#ifdef __wasi__
+	g_flashEngine = m_engine;
+#else
 	if ((m_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &AudioStreamCallback, this)) !=
 		NULL) {
 		SDL_ResumeAudioDevice(SDL_GetAudioStreamDevice(m_stream));
@@ -116,6 +126,7 @@ MxResult MxSoundManager::Create(MxU32 p_frequencyMS, MxBool p_createThread)
 			SDL_GetError()
 		);
 	}
+#endif
 
 	if (p_createThread) {
 		m_thread = new MxTickleThread(this, p_frequencyMS);
@@ -162,6 +173,25 @@ void MxSoundManager::AudioStreamCallback(
 		SDL_PutAudioStreamData(manager->m_stream, g_buffer.data(), framesRead * bytesPerFrame);
 	}
 }
+
+#ifdef __wasi__
+// Flash pulls audio from its sample callback instead of an SDL audio device.
+extern "C" int MxFlashReadAudio(float* p_out, int p_frames)
+{
+	if (!g_flashEngine) {
+		return 0;
+	}
+
+	ma_uint64 read = 0;
+	ma_engine_read_pcm_frames(g_flashEngine, p_out, p_frames, &read);
+	if (ma_engine_get_channels(g_flashEngine) == 1) {
+		for (int i = (int) read - 1; i >= 0; i--) {
+			p_out[i * 2] = p_out[i * 2 + 1] = p_out[i];
+		}
+	}
+	return (int) read;
+}
+#endif
 
 // FUNCTION: LEGO1 0x100aeab0
 // FUNCTION: BETA10 0x101331e3

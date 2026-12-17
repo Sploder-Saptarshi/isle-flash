@@ -4,6 +4,40 @@
 #include "mxscheduler.h"
 
 #include <SDL3/SDL_timer.h>
+#ifdef __wasi__
+#include <algorithm>
+#include <vector>
+
+static std::vector<MxThread*>& FlashThreads()
+{
+	static std::vector<MxThread*> threads;
+	return threads;
+}
+
+static void FlashRemoveThread(MxThread* p_thread)
+{
+	auto& threads = FlashThreads();
+	std::replace(threads.begin(), threads.end(), p_thread, static_cast<MxThread*>(nullptr));
+}
+
+void MxThread::PumpAll()
+{
+	static bool pumping = false;
+	if (pumping) {
+		return;
+	}
+
+	pumping = true;
+	auto& threads = FlashThreads();
+	for (size_t i = 0; i < threads.size(); i++) {
+		if (threads[i]) {
+			threads[i]->Pump();
+		}
+	}
+	threads.erase(std::remove(threads.begin(), threads.end(), nullptr), threads.end());
+	pumping = false;
+}
+#endif
 
 DECOMP_SIZE_ASSERT(MxThread, 0x1c)
 
@@ -32,6 +66,9 @@ MxThread::MxThread()
 // FUNCTION: BETA10 0x101475d0
 MxThread::~MxThread()
 {
+#ifdef __wasi__
+	FlashRemoveThread(this);
+#endif
 	if (m_thread) {
 		SDL_WaitThread(m_thread, NULL);
 	}
@@ -47,6 +84,9 @@ MxResult MxThread::Start(MxS32 p_stackSize, MxS32 p_flag)
 		goto done;
 	}
 
+#ifdef __wasi__
+	FlashThreads().push_back(this);
+#else
 	{
 		const SDL_PropertiesID props = SDL_CreateProperties();
 		SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void*) MxThread::ThreadProc);
@@ -59,6 +99,7 @@ MxResult MxThread::Start(MxS32 p_stackSize, MxS32 p_flag)
 
 		SDL_DestroyProperties(props);
 	}
+#endif
 
 	result = SUCCESS;
 
@@ -111,7 +152,11 @@ bool MxThread::SetThreadPriority(MxU16 p_priority)
 void MxThread::Terminate()
 {
 	m_running = FALSE;
+#ifdef __wasi__
+	FlashRemoveThread(this);
+#else
 	m_semaphore.Acquire();
+#endif
 }
 
 // FUNCTION: LEGO1 0x100bf680

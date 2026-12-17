@@ -40,6 +40,12 @@ protected:
 public:
 	virtual ~MxThread();
 
+#ifdef __wasi__
+	// Flash has no threads: started threads are pumped from the main loop.
+	virtual void Pump() {}
+	static void PumpAll();
+#endif
+
 private:
 	static int SDLCALL ThreadProc(void* p_thread);
 

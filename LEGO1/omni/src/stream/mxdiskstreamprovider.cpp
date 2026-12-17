@@ -20,6 +20,29 @@ DECOMP_SIZE_ASSERT(MxDiskStreamProvider, 0x60);
 // GLOBAL: LEGO1 0x10102878
 std::atomic<MxU32> g_unk0x10102878(0);
 
+#ifdef __wasi__
+void MxDiskStreamProviderThread::Pump()
+{
+	if (m_target) {
+		((MxDiskStreamProvider*) m_target)->PumpWork();
+	}
+}
+
+void MxDiskStreamProvider::PumpWork()
+{
+	// Bounded so a request that cannot start yet does not stall the frame.
+	for (int i = 0; i < 32 && m_remainingWork && m_workQueued; i++) {
+		{
+			AUTOLOCK(m_criticalSection);
+			if (m_list.empty() || !CanStartWork((MxDSStreamingAction*) m_list.front())) {
+				return;
+			}
+		}
+		PerformWork();
+	}
+}
+#endif
+
 // FUNCTION: LEGO1 0x100d0f30
 MxResult MxDiskStreamProviderThread::Run()
 {

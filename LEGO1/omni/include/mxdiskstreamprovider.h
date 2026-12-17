@@ -19,6 +19,9 @@ public:
 
 	MxResult Run() override;
 	MxResult StartWithTarget(MxDiskStreamProvider* p_target);
+#ifdef __wasi__
+	void Pump() override;
+#endif
 };
 
 // VTABLE: LEGO1 0x100dd138
@@ -46,6 +49,9 @@ public:
 	MxResult WaitForWorkToComplete();
 	MxResult QueueWork(MxDSStreamingAction* p_action);
 	void PerformWork();
+#ifdef __wasi__
+	void PumpWork();
+#endif
 	static MxBool CanStartWork(MxDSStreamingAction* p_action);
 	MxResult ProcessBufferedData(MxDSStreamingAction* p_action);
 

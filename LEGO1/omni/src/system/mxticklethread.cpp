@@ -39,3 +39,14 @@ MxResult MxTickleThread::Run()
 
 	return MxThread::Run();
 }
+
+#ifdef __wasi__
+void MxTickleThread::Pump()
+{
+	MxLong currentTime = Timer()->GetTime();
+	if (currentTime < m_lastTickled || currentTime - m_lastTickled >= m_frequencyMS) {
+		m_target->Tickle();
+		m_lastTickled = currentTime;
+	}
+}
+#endif

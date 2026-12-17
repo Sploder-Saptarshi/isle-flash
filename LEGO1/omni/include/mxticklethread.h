@@ -10,12 +10,18 @@ public:
 	MxTickleThread(MxCore* p_target, MxS32 p_frequencyMS);
 
 	MxResult Run() override;
+#ifdef __wasi__
+	void Pump() override;
+#endif
 
 	// SYNTHETIC: LEGO1 0x100b8c20
 	// MxTickleThread::`scalar deleting destructor'
 
 private:
 	MxS32 m_frequencyMS; // 0x1c
+#ifdef __wasi__
+	MxLong m_lastTickled = 0;
+#endif
 };
 
 #endif // MXTICKLETHREAD_H

@@ -1,3 +1,6 @@
+#ifdef __wasi__
+#include "mxthread.h"
+#endif
 #include "mxticklemanager.h"
 
 #include "decomp.h"
@@ -60,6 +63,11 @@ MxResult MxTickleManager::Tickle()
 			}
 		}
 	}
+
+#ifdef __wasi__
+	// The game busy-waits on the tickle manager, so pending streaming work runs here too.
+	MxThread::PumpAll();
+#endif
 
 	return SUCCESS;
 }
