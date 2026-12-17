@@ -1,5 +1,8 @@
 #include "d3drmrenderer.h"
 #include "ddraw_impl.h"
+#ifdef __wasi__
+#include "d3drmrenderer_flash.h"
+#endif
 #ifdef USE_OPENGL1
 #include "d3drmrenderer_opengl1.h"
 #endif
@@ -101,6 +104,11 @@ Direct3DRMRenderer* CreateDirect3DRMRenderer(
 #endif
 #ifdef USE_SOFTWARE_RENDER
 	if (SDL_memcmp(guid, &SOFTWARE_GUID, sizeof(GUID)) == 0) {
+#ifdef __wasi__
+		if (Direct3DRMFlashRenderer::s_available) {
+			return new Direct3DRMFlashRenderer(DDSDesc.dwWidth, DDSDesc.dwHeight, d3d->GetLightingModel());
+		}
+#endif
 		return Direct3DRMSoftwareRenderer::Create(DDSDesc.dwWidth, DDSDesc.dwHeight, d3d->GetLightingModel());
 	}
 #endif

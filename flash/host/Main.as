@@ -11,6 +11,7 @@ package {
 	import flash.events.ProgressEvent;
 	import flash.events.SampleDataEvent;
 	import flash.events.SecurityErrorEvent;
+	import flash.geom.Rectangle;
 	import flash.media.Sound;
 	import flash.net.SharedObject;
 	import flash.net.URLLoader;
@@ -21,6 +22,7 @@ package {
 	import flash.utils.ByteArray;
 	import flash.utils.getTimer;
 	import isle.CModule;
+	import flash.sampler.*;
 
 	[SWF(width="640", height="480", frameRate="60", backgroundColor="#000000")]
 	public class Main extends Sprite {
@@ -29,6 +31,7 @@ package {
 
 		private var status:TextField;
 		private var screen:BitmapData = new BitmapData(WIDTH, HEIGHT, false, 0);
+		private var view:Bitmap = new Bitmap();
 		private var save:SharedObject;
 		private var files:Array = [];
 		private var fileIndex:int = 0;
@@ -41,8 +44,66 @@ package {
 		private var lastY:int = 0;
 		private var frames:int = 0;
 		private var busy:int = 0;
+		private var drawn:int = 0;
 		private var since:int = 0;
+		private var warp:Boolean = false;
+		private var warped:int = 0;
+		private var area:int = 0;
+		private var drive:Boolean = false;
+		private var turning:Boolean = true;
+		private var meter:TextField;
+		private var meterFrames:int = 0;
+		private var meterSince:int = 0;
+		private var overrides:String = "";
 		private var sound:Sound;
+		private var gpu:Gpu;
+		private var forceSoftware:Boolean = false;
+		private var self:Object = {};
+		private var total:Object = {};
+		private var samples:int = 0;
+		private var profiling:Boolean = false;
+
+		private function profile():void {
+			if (!profiling) {
+				return;
+			}
+			var age:int = getTimer() - warped;
+			if (age < 4000) {
+				return;
+			}
+			pauseSampling();
+			for each (var s:* in getSamples()) {
+				if (s.stack && s.stack.length) {
+					samples++;
+					self[s.stack[0].name] = (self[s.stack[0].name] || 0) + 1;
+					var seen:Object = {};
+					for each (var f:StackFrame in s.stack) {
+						if (!seen[f.name]) {
+							seen[f.name] = true;
+							total[f.name] = (total[f.name] || 0) + 1;
+						}
+					}
+				}
+			}
+			clearSamples();
+			if (age > 14000) {
+				profiling = false;
+				for each (var table:Object in [self, total]) {
+					var rows:Array = [];
+					for (var name:String in table) {
+						rows.push({n: name, c: table[name]});
+					}
+					rows.sortOn("c", Array.NUMERIC | Array.DESCENDING);
+					trace("PROF ---- " + (table == self ? "self" : "total") + " of " + samples);
+					for each (var r:Object in rows.slice(0, 45)) {
+						trace("PROF " + (100 * r.c / samples).toFixed(1) + "% " + r.n);
+					}
+				}
+				trace("__DONE__ OK");
+				return;
+			}
+			startSampling();
+		}
 
 		public function Main() {
 			if (stage) {
@@ -53,11 +114,24 @@ package {
 			}
 		}
 
+		// The C runtime reads the clock through this.
+		public function now():int {
+			return getTimer();
+		}
+
+		// The C runtime reads the picture back through this.
+		public function readback(address:int):void {
+			CModule.ram.position = address;
+			gpu.read(CModule.ram);
+		}
+
 		private function start(e:Event = null):void {
+			CModule.rootSprite = this;
 			stage.scaleMode = StageScaleMode.SHOW_ALL;
 			stage.align = "";
 
-			addChild(new Bitmap(screen, "auto", true));
+			addChild(view);
+			view.bitmapData = screen;
 
 			status = new TextField();
 			status.defaultTextFormat = new TextFormat("_sans", 14, 0xFFFFFF, null, null, null, null, null, "center");
@@ -71,8 +145,97 @@ package {
 			addChild(status);
 			say("Loading...");
 
+			// The release SWF has to run alone, from a folder Flash does not
+			// trust, so it reads no files.
+			if (bakedFiles()) {
+				loadList();
+				return;
+			}
+
+			// harness.txt only exists while testing (scripts/flash/island.sh).
+			var harness:URLLoader = new URLLoader();
+			harness.addEventListener(Event.COMPLETE, function(e:Event):void {
+				warp = true;
+				drive = String(harness.data).indexOf("drive") >= 0;
+				forceSoftware = String(harness.data).indexOf("software") >= 0;
+				profiling = String(harness.data).indexOf("profile") >= 0;
+				var spot:Array = String(harness.data).match(/^area (\d+)/m);
+				area = spot ? int(spot[1]) : 0;
+				// "Key = value" lines override game settings.
+				overrides = String(harness.data).split("\n").filter(function(line:String, i:int, a:Array):Boolean {
+					return line.indexOf("=") > 0;
+				}).join("\n");
+				loadList();
+			});
+			harness.addEventListener(IOErrorEvent.IO_ERROR, function(e:Event):void {
+				loadList();
+			});
+			harness.load(new URLRequest("harness.txt"));
+		}
+
+		// The release build overrides this with the game files baked into the
+		// SWF, as {path, size, data:Class} entries.
+		protected function bakedFiles():Array {
+			return null;
+		}
+
+		private function loadList():void {
+			var baked:Array = bakedFiles();
+			if (baked) {
+				for each (var entry:Object in baked) {
+					files.push(entry);
+					bytesTotal += entry.size;
+				}
+				begin();
+				return;
+			}
 			var list:URLLoader = loader("gamedata.txt", URLLoaderDataFormat.TEXT);
 			list.addEventListener(Event.COMPLETE, onList);
+		}
+
+		// Skip to the island and, for benchmarks, walk a fixed route: forward,
+		// turn, forward, and so on.
+		private function steer():void {
+			if (warp && call("flash_warp", area)) {
+				warp = false;
+				warped = getTimer();
+				trace("ISLE warped to the island");
+			}
+			if (drive && warped) {
+				// Timed rather than counted in frames, so the route does not
+				// depend on the frame rate.
+				var turn:Boolean = (getTimer() - warped) % 4500 >= 3000;
+				if (turn != turning) {
+					turning = turn;
+					call("flash_key", 0x40000052, 82, turn ? 0 : 1, 0);
+					call("flash_key", 0x4000004F, 79, turn ? 1 : 0, 0);
+				}
+			}
+		}
+
+		// Frame rate on screen while testing: release players have no trace log.
+		private function measure(drew:Boolean):void {
+			if (!meter) {
+				meter = new TextField();
+				meter.defaultTextFormat = new TextFormat("_sans", 24, 0xFFFF00, true);
+				meter.width = 110;
+				meter.height = 30;
+				meter.selectable = false;
+				meter.mouseEnabled = false;
+				meter.background = true;
+				meter.backgroundColor = 0;
+				addChild(meter);
+				meterSince = getTimer();
+			}
+			if (drew) {
+				meterFrames++;
+			}
+			var elapsed:int = getTimer() - meterSince;
+			if (elapsed >= 3000) {
+				meter.text = (meterFrames * 1000 / elapsed).toFixed(1) + " fps";
+				meterSince += elapsed;
+				meterFrames = 0;
+			}
 		}
 
 		private function loader(url:String, format:String):URLLoader {
@@ -109,30 +272,72 @@ package {
 					bytesTotal += files[files.length - 1].size;
 				}
 			}
+			begin();
+		}
+
+		private function begin():void {
 			addDirectory("/isle");
 			addDirectory("/isle/data");
 			addDirectory("/isle/save");
 			loadNext();
 		}
 
-		private function loadNext():void {
-			if (fileIndex == files.length) {
-				say("Starting...");
+		// Stage3D draws the game where there is a GPU. Its layer is behind the
+		// display list, so the software picture is removed.
+		private function startGraphics():void {
+			if (forceSoftware) {
 				addEventListener(Event.ENTER_FRAME, boot);
 				return;
 			}
+			// Stage3D does not follow SHOW_ALL scaling; Gpu letterboxes itself.
+			stage.scaleMode = StageScaleMode.NO_SCALE;
+			stage.align = StageAlign.TOP_LEFT;
+			var created:Gpu = new Gpu(stage, function(available:Boolean):void {
+				if (available) {
+					gpu = created;
+					removeChild(view);
+					stage.addEventListener(Event.RESIZE, function(e:Event):void {
+						gpu.resize();
+					});
+				}
+				else {
+					stage.scaleMode = StageScaleMode.SHOW_ALL;
+					stage.align = "";
+				}
+				addEventListener(Event.ENTER_FRAME, boot);
+			});
+		}
+
+		private function loadNext():void {
+			if (fileIndex == files.length) {
+				say("Starting...");
+				startGraphics();
+				return;
+			}
 			var entry:Object = files[fileIndex];
+			if (entry.data) {
+				// One per frame, so that the progress text is drawn.
+				addEventListener(Event.ENTER_FRAME, function unpack(e:Event):void {
+					removeEventListener(Event.ENTER_FRAME, unpack);
+					added(entry, new entry.data());
+				});
+				return;
+			}
 			var l:URLLoader = loader("gamedata/" + escapePath(entry.path), URLLoaderDataFormat.BINARY);
 			l.addEventListener(ProgressEvent.PROGRESS, function(p:ProgressEvent):void {
 				progress(bytesDone + p.bytesLoaded);
 			});
 			l.addEventListener(Event.COMPLETE, function(done:Event):void {
-				addFile("/isle/data/" + String(entry.path).toLowerCase(), ByteArray(l.data));
-				bytesDone += entry.size;
-				progress(bytesDone);
-				fileIndex++;
-				loadNext();
+				added(entry, ByteArray(l.data));
 			});
+		}
+
+		private function added(entry:Object, data:ByteArray):void {
+			addFile("/isle/data/" + String(entry.path).toLowerCase(), data);
+			bytesDone += entry.size;
+			progress(bytesDone);
+			fileIndex++;
+			loadNext();
 		}
 
 		private function escapePath(path:String):String {
@@ -162,21 +367,35 @@ package {
 			save = SharedObject.getLocal("isle-flash", "/");
 			var stored:Object = save.data.files || {};
 			for (var path:String in stored) {
-				addFile(path, stored[path]);
+				if (path != "/isle/save/isle.ini") {
+					addFile(path, stored[path]);
+				}
 			}
-			if (!CModule.vfs.getFileHandleFromPath("/isle/save/isle.ini")) {
-				var ini:ByteArray = new ByteArray();
-				ini.writeUTFBytes("[isle]\n" +
-					"diskpath = /isle/data\n" +
-					"cdpath = /isle/data\n" +
-					"mediapath = /isle/data\n" +
-					"savepath = /isle/save\n" +
-					"Full Screen = false\n" +
-					"Exclusive Full Screen = false\n" +
-					"3DSound = true\n" +
-					"Music = true\n");
-				addFile("/isle/save/isle.ini", ini);
+			var values:Object = {
+				"diskpath": "/isle/data", "cdpath": "/isle/data", "mediapath": "/isle/data",
+				"savepath": "/isle/save", "Full Screen": "false", "Exclusive Full Screen": "false",
+				"3DSound": "true", "Music": "true",
+				// Caps the game at 30 frames per second, as turning speed rises
+				// with the frame rate. 30ms is two of the player's 60Hz frames.
+				"Frame Delta": "30"
+			};
+			for each (var line:String in overrides.split("\n")) {
+				var at:int = line.indexOf("=");
+				if (at > 0) {
+					values[trim(line.substr(0, at))] = trim(line.substr(at + 1));
+				}
 			}
+			var text:String = "[isle]\n";
+			for (var key:String in values) {
+				text += key + " = " + values[key] + "\n";
+			}
+			var ini:ByteArray = new ByteArray();
+			ini.writeUTFBytes(text);
+			addFile("/isle/save/isle.ini", ini);
+		}
+
+		private function trim(value:String):String {
+			return value.replace(/^\s+|\s+$/g, "");
 		}
 
 		private function call(name:String, ...args):int {
@@ -189,6 +408,9 @@ package {
 			try {
 				restoreSaves();
 				scratch = CModule.malloc(16);
+				if (gpu) {
+					call("flash_gpu_enable");
+				}
 				var result:int = call("flash_boot");
 				if (result != 0) {
 					fail("The game failed to start. See the trace log for details.");
@@ -223,7 +445,15 @@ package {
 					fail("The game has exited.");
 					return;
 				}
-				present();
+				steer();
+				var drew:Boolean = present();
+				if (drew) {
+					drawn++;
+				}
+				if (warped) {
+					measure(drew);
+					profile();
+				}
 				storeSaves();
 			}
 			catch (error:*) {
@@ -233,16 +463,28 @@ package {
 			var now:int = getTimer();
 			busy += now - began;
 			if (++frames % 150 == 0) {
-				trace("ISLE frame " + frames + ": " + Math.round(150000 / (now - since)) + " fps, " +
+				trace("ISLE frame " + frames + ": " + Math.round(drawn * 1000 / (now - since)) + " fps, " +
 					(busy / 150).toFixed(1) + "ms per frame");
 				since = now;
+				drawn = 0;
 				busy = 0;
 			}
 		}
 
-		private function present():void {
+		// Returns whether the game had a new frame to show.
+		private function present():Boolean {
+			if (gpu) {
+				if (call("flash_gpu_commands", scratch)) {
+					var memory:ByteArray = CModule.ram;
+					memory.position = scratch;
+					var address:int = memory.readInt();
+					gpu.execute(memory, address, memory.readInt());
+					return true;
+				}
+				return false;
+			}
 			if (!call("flash_framebuffer", scratch)) {
-				return;
+				return false;
 			}
 			var ram:ByteArray = CModule.ram;
 			ram.position = scratch;
@@ -250,11 +492,19 @@ package {
 			var w:int = ram.readInt();
 			var h:int = ram.readInt();
 			var pitch:int = ram.readInt();
-			if (w != WIDTH || h != HEIGHT || pitch != WIDTH * 4) {
-				return;
+			if (pitch != w * 4) {
+				return false;
+			}
+			if (w != screen.width || h != screen.height) {
+				screen.dispose();
+				screen = new BitmapData(w, h, false, 0);
+				view.bitmapData = screen;
+				view.width = WIDTH;
+				view.height = HEIGHT;
 			}
 			ram.position = pixels;
 			screen.setPixels(screen.rect, ram);
+			return true;
 		}
 
 		private function storeSaves():void {
@@ -321,8 +571,12 @@ package {
 		}
 
 		private function onMouseMove(e:MouseEvent):void {
-			var x:int = clamp(mouseX, WIDTH);
-			var y:int = clamp(mouseY, HEIGHT);
+			// The game expects window coordinates.
+			var area:Rectangle = gpu ? gpu.bounds : new Rectangle(0, 0, WIDTH, HEIGHT);
+			var w:int = gpu ? WIDTH : screen.width;
+			var h:int = gpu ? HEIGHT : screen.height;
+			var x:int = clamp((mouseX - area.x) * w / area.width, w);
+			var y:int = clamp((mouseY - area.y) * h / area.height, h);
 			call("flash_mouse_motion", x, y, x - lastX, y - lastY, buttons);
 			lastX = x;
 			lastY = y;

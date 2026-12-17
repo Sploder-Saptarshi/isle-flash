@@ -17,9 +17,22 @@ inline D3DVECTOR TransformNormal(const D3DVECTOR& v, const Matrix3x3& m)
 
 inline D3DVECTOR Normalize(const D3DVECTOR& v)
 {
-	float len = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-	if (len > 0.0f) {
-		float invLen = 1.0f / len;
+	float squared = v.x * v.x + v.y * v.y + v.z * v.z;
+	if (squared > 0.0f) {
+#ifdef __wasi__
+		// sqrtf is a slow call in Flash and lighting normalizes every vertex:
+		// estimate the inverse root from the float bits and refine it twice.
+		union {
+			float f;
+			unsigned i;
+		} root = {squared};
+		root.i = 0x5f3759df - (root.i >> 1);
+		float invLen = root.f;
+		invLen *= 1.5f - 0.5f * squared * invLen * invLen;
+		invLen *= 1.5f - 0.5f * squared * invLen * invLen;
+#else
+		float invLen = 1.0f / sqrtf(squared);
+#endif
 		return {v.x * invLen, v.y * invLen, v.z * invLen};
 	}
 	return {0, 0, 0};

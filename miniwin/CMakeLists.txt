@@ -161,6 +161,12 @@ if(USE_SOFTWARE_RENDER IN_LIST GRAPHICS_BACKENDS)
   )
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+  target_sources(miniwin PRIVATE
+    src/d3drm/backends/flash/renderer.cpp
+  )
+endif()
+
 if(USE_PALETTE_SW_RENDER IN_LIST GRAPHICS_BACKENDS)
   target_sources(miniwin PRIVATE
     src/d3drm/backends/palettesw/renderer.cpp

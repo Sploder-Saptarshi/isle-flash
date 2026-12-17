@@ -14,6 +14,32 @@
 #include <emscripten.h>
 #endif
 
+// Byte order of the render surface and cached textures.
+#ifdef __wasi__
+// Flash reads 32-bit pixels as xRGB words, so the surface can be shown without
+// a conversion pass.
+static constexpr SDL_PixelFormat SW_FORMAT = SDL_PIXELFORMAT_BGRA32;
+static constexpr int SW_R = 2;
+static constexpr int SW_B = 0;
+SDL_Surface* g_flashFrame = nullptr;
+unsigned g_flashFrameCount = 0;
+#else
+static constexpr SDL_PixelFormat SW_FORMAT = SDL_PIXELFORMAT_RGBA32;
+static constexpr int SW_R = 0;
+static constexpr int SW_B = 2;
+#endif
+
+// Modulates two 8-bit channels. The Flash build shifts instead of dividing;
+// this stays exact when either side is 0 or 255.
+inline static int SWModulate(int a, int b)
+{
+#ifdef __wasi__
+	return (a * b + 255) >> 8;
+#else
+	return (a * b + 127) / 255;
+#endif
+}
+
 // Perspective-correct UVs are computed exactly every PERSP_STEP pixels and
 // interpolated affinely in between.  8 pixels keeps the error well below a
 // texel at the resolutions this renderer runs at.
@@ -77,6 +103,9 @@ Direct3DRMSoftwareRenderer::Direct3DRMSoftwareRenderer(DWORD width, DWORD height
 
 Direct3DRMSoftwareRenderer::~Direct3DRMSoftwareRenderer()
 {
+	#ifdef __wasi__
+	g_flashFrame = nullptr;
+#endif
 	SDL_DestroySurface(m_renderedImage);
 	SDL_DestroyTexture(m_uploadBuffer);
 	SDL_DestroyRenderer(m_renderer);
@@ -248,15 +277,15 @@ void Direct3DRMSoftwareRenderer::DrawTriangleClipped(const SWLitVertex (&v)[3], 
 	}
 }
 
-// The render surface and all cached textures are SDL_PIXELFORMAT_RGBA32
-// (bytes R,G,B,A in memory regardless of endianness), so pixels are accessed
+// The render surface and all cached textures share SW_FORMAT, a byte-order
+// format with alpha last (SW_R, G, SW_B, A), so pixels are accessed
 // directly instead of through SDL_GetRGBA/SDL_MapRGBA calls per pixel.
 inline static void BlendRGBA(Uint8* p, int r, int g, int b, int a)
 {
 	int inv = 255 - a;
-	p[0] = static_cast<Uint8>((r * a + p[0] * inv + 127) / 255);
+	p[SW_R] = static_cast<Uint8>((r * a + p[SW_R] * inv + 127) / 255);
 	p[1] = static_cast<Uint8>((g * a + p[1] * inv + 127) / 255);
-	p[2] = static_cast<Uint8>((b * a + p[2] * inv + 127) / 255);
+	p[SW_B] = static_cast<Uint8>((b * a + p[SW_B] * inv + 127) / 255);
 	int outA = a + (p[3] * inv + 127) / 255;
 	p[3] = static_cast<Uint8>(outA > 255 ? 255 : outA);
 }
@@ -623,9 +652,9 @@ void Direct3DRMSoftwareRenderer::DrawTriangleProjected(
 								texels + ((((vFix >> 16) & vMask) << pitchShift) | (((uFix >> 16) & uMask) << 2));
 							int ta = t[3];
 							if (ta != 0) {
-								int cr = ((rFix >> 8) * t[0] + 127) / 255;
-								int cg = ((gFix >> 8) * t[1] + 127) / 255;
-								int cb = ((bFix >> 8) * t[2] + 127) / 255;
+								int cr = SWModulate(rFix >> 8, t[SW_R]);
+								int cg = SWModulate(gFix >> 8, t[1]);
+								int cb = SWModulate(bFix >> 8, t[SW_B]);
 								if (hasSpecular) {
 									cr = std::min(255, cr + (srFix >> 8));
 									cg = std::min(255, cg + (sgFix >> 8));
@@ -634,9 +663,9 @@ void Direct3DRMSoftwareRenderer::DrawTriangleProjected(
 								Uint8* p = row + x * 4;
 								if (ta == 255) {
 									*zPtr = z;
-									p[0] = static_cast<Uint8>(cr);
+									p[SW_R] = static_cast<Uint8>(cr);
 									p[1] = static_cast<Uint8>(cg);
-									p[2] = static_cast<Uint8>(cb);
+									p[SW_B] = static_cast<Uint8>(cb);
 									p[3] = 255;
 								}
 								else {
@@ -676,9 +705,9 @@ void Direct3DRMSoftwareRenderer::DrawTriangleProjected(
 							const Uint8* t = texels + texY * texturePitch + texX * 4;
 							int ta = t[3];
 							if (ta != 0) {
-								int cr = ((rFix >> 8) * t[0] + 127) / 255;
-								int cg = ((gFix >> 8) * t[1] + 127) / 255;
-								int cb = ((bFix >> 8) * t[2] + 127) / 255;
+								int cr = SWModulate(rFix >> 8, t[SW_R]);
+								int cg = SWModulate(gFix >> 8, t[1]);
+								int cb = SWModulate(bFix >> 8, t[SW_B]);
 								if (hasSpecular) {
 									cr = std::min(255, cr + (srFix >> 8));
 									cg = std::min(255, cg + (sgFix >> 8));
@@ -687,9 +716,9 @@ void Direct3DRMSoftwareRenderer::DrawTriangleProjected(
 								Uint8* p = row + x * 4;
 								if (ta == 255) {
 									*zPtr = z;
-									p[0] = static_cast<Uint8>(cr);
+									p[SW_R] = static_cast<Uint8>(cr);
 									p[1] = static_cast<Uint8>(cg);
-									p[2] = static_cast<Uint8>(cb);
+									p[SW_B] = static_cast<Uint8>(cb);
 									p[3] = 255;
 								}
 								else {
@@ -724,9 +753,9 @@ void Direct3DRMSoftwareRenderer::DrawTriangleProjected(
 				}
 				*zPtr = z;
 				Uint8* p = row + x * 4;
-				p[0] = static_cast<Uint8>(rFix >> 8);
+				p[SW_R] = static_cast<Uint8>(rFix >> 8);
 				p[1] = static_cast<Uint8>(gFix >> 8);
-				p[2] = static_cast<Uint8>(bFix >> 8);
+				p[SW_B] = static_cast<Uint8>(bFix >> 8);
 				p[3] = 255;
 			}
 		}
@@ -1031,13 +1060,13 @@ void Direct3DRMSoftwareRenderer::Resize(int width, int height, const ViewportTra
 	if (m_renderedImage) {
 		SDL_DestroySurface(m_renderedImage);
 	}
-	m_renderedImage = SDL_CreateSurface(m_width, m_height, SDL_PIXELFORMAT_RGBA32);
+	m_renderedImage = SDL_CreateSurface(m_width, m_height, SW_FORMAT);
 
 	if (m_uploadBuffer) {
 		SDL_DestroyTexture(m_uploadBuffer);
 	}
 	m_uploadBuffer =
-		SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, m_width, m_height);
+		SDL_CreateTexture(m_renderer, SW_FORMAT, SDL_TEXTUREACCESS_STREAMING, m_width, m_height);
 
 	m_zBuffer.resize(m_width * m_height);
 }
@@ -1051,10 +1080,51 @@ void Direct3DRMSoftwareRenderer::Clear(float r, float g, float b)
 
 void Direct3DRMSoftwareRenderer::Flip()
 {
+#ifdef __wasi__
+	// The host copies the render surface itself.
+	g_flashFrame = m_renderedImage;
+	g_flashFrameCount++;
+	return;
+#endif
 	SDL_UpdateTexture(m_uploadBuffer, nullptr, m_renderedImage->pixels, m_renderedImage->pitch);
 	SDL_RenderTexture(m_renderer, m_uploadBuffer, nullptr, nullptr);
 	SDL_RenderPresent(m_renderer);
 }
+
+#ifdef __wasi__
+// Nearest-neighbor alpha blit between two SW_FORMAT surfaces.
+static void SWBlit(SDL_Surface* src, const SDL_Rect& from, SDL_Surface* dst, const SDL_Rect& to)
+{
+	int stepX = (from.w << 16) / to.w;
+	int stepY = (from.h << 16) / to.h;
+	int left = std::max(0, -to.x);
+	int right = std::min(to.w, dst->w - to.x);
+	int bottom = std::min(to.h, dst->h - to.y);
+
+	for (int y = std::max(0, -to.y); y < bottom; ++y) {
+		int sy = from.y + ((y * stepY) >> 16);
+		if (sy < 0 || sy >= src->h) {
+			continue;
+		}
+		const Uint8* in = static_cast<const Uint8*>(src->pixels) + sy * src->pitch;
+		Uint8* out = static_cast<Uint8*>(dst->pixels) + (to.y + y) * dst->pitch + (to.x + left) * 4;
+		int sx = (from.x << 16) + left * stepX;
+		for (int x = left; x < right; ++x, out += 4, sx += stepX) {
+			int column = sx >> 16;
+			if (column < 0 || column >= src->w) {
+				continue;
+			}
+			const Uint8* p = in + column * 4;
+			if (p[3] == 255) {
+				memcpy(out, p, 4);
+			}
+			else if (p[3] != 0) {
+				BlendRGBA(out, p[SW_R], p[1], p[SW_B], p[3]);
+			}
+		}
+	}
+}
+#endif
 
 void Direct3DRMSoftwareRenderer::Draw2DImage(
 	Uint32 textureId,
@@ -1086,6 +1156,13 @@ void Direct3DRMSoftwareRenderer::Draw2DImage(
 	bool isUpscaling = centeredRect.w > srcRect.w || centeredRect.h > srcRect.h;
 
 	SDL_Surface* surface = m_textures[textureId].cached;
+#ifdef __wasi__
+	// SDL's scaled alpha blit is several times slower in Flash than this.
+	if (centeredRect.w >= srcRect.w && centeredRect.h >= srcRect.h && centeredRect.w > 0 && centeredRect.h > 0) {
+		SWBlit(surface, srcRect, m_renderedImage, centeredRect);
+		return;
+	}
+#endif
 	SDL_UnlockSurface(surface);
 	SDL_BlitSurfaceScaled(
 		surface,

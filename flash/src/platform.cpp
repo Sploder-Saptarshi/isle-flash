@@ -1,9 +1,14 @@
 // Flash side of the game: the SWF host calls these exports once per frame.
+#include "legogamestate.h"
+#include "legoworld.h"
+#include "misc.h"
+
 #include <SDL3/SDL.h>
 #define SDL_MAIN_NOIMPL
 #define SDL_MAIN_USE_CALLBACKS
 #include <SDL3/SDL_main.h>
 #include <cstdlib>
+#include <vector>
 
 #define FLASH_EXPORT(name) extern "C" __attribute__((export_name(#name))) auto name
 
@@ -42,19 +47,45 @@ FLASH_EXPORT(isle_frame)()->int
 	return SDL_AppIterate(g_appState);
 }
 
-// out[0..3] = pixels, width, height, pitch
+extern SDL_Surface* g_flashFrame;
+extern unsigned g_flashFrameCount;
+
+extern std::vector<Uint32> g_flashCommands;
+extern void FlashEnableStage3D();
+
+// Selects the Stage3D renderer; call before isle_init.
+FLASH_EXPORT(isle_gpu_enable)()->void
+{
+	FlashEnableStage3D();
+}
+
+// out[0..1] = command words and their count. The buffer is valid until the next
+// frame, which starts a new one.
+FLASH_EXPORT(isle_gpu_commands)(int* p_out)->int
+{
+	static std::vector<Uint32> drained;
+	drained.clear();
+	drained.swap(g_flashCommands);
+	p_out[0] = (int) (intptr_t) drained.data();
+	p_out[1] = drained.size();
+	return p_out[1];
+}
+
+// out[0..3] = pixels, width, height, pitch. Returns false when nothing new was
+// drawn since the last call.
 FLASH_EXPORT(isle_framebuffer)(int* p_out)->int
 {
-	SDL_Window* window = Window();
-	SDL_Surface* surface = window ? SDL_GetWindowSurface(window) : nullptr;
-	if (!surface) {
+	static unsigned shown = 0;
+	SDL_Surface* surface = g_flashFrame;
+	if (!surface || shown == g_flashFrameCount) {
 		return 0;
 	}
+	shown = g_flashFrameCount;
 	p_out[0] = (int) (intptr_t) surface->pixels;
 	p_out[1] = surface->w;
 	p_out[2] = surface->h;
 	p_out[3] = surface->pitch;
-	return surface->format;
+	return 1;
 }
 
 FLASH_EXPORT(isle_mouse_motion)(float x, float y, float xrel, float yrel, int buttons)->void
@@ -92,7 +123,25 @@ FLASH_EXPORT(isle_key)(int key, int scancode, int down, int repeat)->void
 	event.key.scancode = (SDL_Scancode) scancode;
 	event.key.down = down != 0;
 	event.key.repeat = repeat != 0;
+	// Walking polls the key state, which pushed events do not update.
+	const_cast<bool*>(SDL_GetKeyboardState(nullptr))[scancode] = down != 0;
 	SDL_PushEvent(&event);
+}
+
+// Test harness: leave the Infocenter for the open island as Pepper, without the
+// menus. area is a LegoGameState::Area, or 0 for the Infocenter's front door.
+// Returns false until the Infocenter is ready.
+FLASH_EXPORT(isle_warp)(int area)->int
+{
+	LegoWorld* world = CurrentWorld();
+	if (!world || !world->IsA("Infocenter") || !world->GetWorldStarted()) {
+		return 0;
+	}
+
+	GameState()->SetActor(LegoActor::e_pepper);
+	GameState()->SetCurrentAct(LegoGameState::e_act1);
+	GameState()->SwitchArea(area ? static_cast<LegoGameState::Area>(area) : LegoGameState::e_infocenterExited);
+	return 1;
 }
 
 // Writes interleaved stereo floats and returns the number of frames produced.

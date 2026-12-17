@@ -2,6 +2,7 @@
  * Host side of the translated game: the WASI calls it imports, and the entry
  * points the AS3 host calls through CModule.
  */
+#include <AS3/AS3.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -121,11 +122,41 @@ static void log_output(const char* p_data, u32 p_len)
 	}
 }
 
+/* memory.fill: seed a block, then double it with memcpy, which is much faster
+ * than CrossBridge's memset.
+ */
+void flash_fill(void* p_dst, int p_value, unsigned p_size)
+{
+	unsigned done = p_size < 1024 ? p_size : 1024;
+	memset(p_dst, p_value, done);
+	while (done < p_size) {
+		unsigned chunk = done < p_size - done ? done : p_size - done;
+		memcpy((char*) p_dst + done, p_dst, chunk);
+		done += chunk;
+	}
+}
+
+/* CrossBridge's gettimeofday costs a fraction of a millisecond, far too much for
+ * a game that reads the clock constantly, so it is only used once for the epoch.
+ */
+static u64 now_ms(void)
+{
+	static u64 epoch;
+	int ms;
+
+	/* Main.now() is getTimer(), which inline assembly cannot import itself. */
+	inline_as3("%0 = CModule.rootSprite.now();\n" : "=r"(ms));
+	if (!epoch) {
+		struct timeval tv;
+		gettimeofday(&tv, NULL);
+		epoch = (u64) tv.tv_sec * 1000ULL + (u64) tv.tv_usec / 1000ULL - (u64) ms;
+	}
+	return epoch + (u64) ms;
+}
+
 u32 w2c_wasi__snapshot__preview1_clock_time_get(Wasi* w, u32 p_id, u64 p_precision, u32 p_out)
 {
-	struct timeval tv;
-	gettimeofday(&tv, NULL);
-	put64(p_out, (u64) tv.tv_sec * 1000000000ULL + (u64) tv.tv_usec * 1000ULL);
+	put64(p_out, now_ms() * 1000000ULL);
 	return W_OK_;
 }
 
@@ -426,20 +457,50 @@ void w2c_wasi__snapshot__preview1_proc_exit(Wasi* w, u32 p_code)
 
 static u32 g_audioBuffer;
 static u32 g_fbInfo;
+static int g_gpu;
+
+/* The host writes the 640x480 picture as A, R, G, B bytes. */
+void w2c_env_flash_readback(struct w2c_env* p_env, u32 p_pixels)
+{
+	inline_as3("CModule.rootSprite.readback(%0);\n" : : "r"((int) MEM(p_pixels)));
+}
 
 int flash_boot(void)
 {
 	wasm_rt_init();
-	wasm2c_isle_instantiate(&g_isle, &g_wasi);
+	wasm2c_isle_instantiate(&g_isle, 0, &g_wasi);
 	w2c_isle_0x5Finitialize(&g_isle);
 	g_audioBuffer = w2c_isle_isle_alloc(&g_isle, AUDIO_FRAMES * 2 * sizeof(float));
 	g_fbInfo = w2c_isle_isle_alloc(&g_isle, 16);
+	if (g_gpu) {
+		w2c_isle_isle_gpu_enable(&g_isle);
+	}
 	return w2c_isle_isle_init(&g_isle);
 }
 
 int flash_frame(void)
 {
 	return w2c_isle_isle_frame(&g_isle);
+}
+
+/* Call before flash_boot, which creates the renderer. */
+void flash_gpu_enable(void)
+{
+	g_gpu = 1;
+}
+
+/* out[0..1] = address and word count of this frame's GPU commands */
+int flash_gpu_commands(int* p_out)
+{
+	int count = w2c_isle_isle_gpu_commands(&g_isle, g_fbInfo);
+	p_out[0] = (int) MEM(get32(g_fbInfo));
+	p_out[1] = count;
+	return count;
+}
+
+int flash_warp(int area)
+{
+	return w2c_isle_isle_warp(&g_isle, area);
 }
 
 /* out[0..3] = pixel address, width, height, pitch */

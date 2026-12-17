@@ -3,7 +3,7 @@
 #
 #   game C++17 --clang--> wasm --wasm2c--> C --CrossBridge--> SWC --mxmlc--> SWF
 #
-# Usage: scripts/flash/build.sh [wasm|c|swc|swf|all]   (default: all)
+# Usage: scripts/flash/build.sh [wasm|c|swc|swf|release|all]   (default: all)
 #
 #   CHECKS=1  keep memory bounds checks (slower, traps instead of corrupting)
 #   JOBS=n    parallel CrossBridge compiles (default 4; each needs ~1 GB)
@@ -54,7 +54,35 @@ translate() {
 #define FUNC_TYPE_DECL_EXTERN_T(x) extern const char x[]\
 #define FUNC_TYPE_EXTERN_T(x) const char x[]\
 #define FUNC_TYPE_T(x) static const char x[]' "$tmp"/*.[ch]
+	# CrossBridge calls out for floorf and ceilf and its memset is slow. The
+	# rasterizer and the frame clears lean on all three.
+	sed -i '/^static float wasm_floorf(float x) {$/,/^}$/c\
+static inline float wasm_floorf(float x) {\
+  float t;\
+  if (!(x > -8388608.f \&\& x < 8388608.f)) return x;\
+  t = (float)(int)x;\
+  return t > x ? t - 1.f : t;\
+}
+		/^static float wasm_ceilf(float x) {$/,/^}$/c\
+static inline float wasm_ceilf(float x) {\
+  float t;\
+  if (!(x > -8388608.f \&\& x < 8388608.f)) return x;\
+  t = (float)(int)x;\
+  return t < x ? t + 1.f : t;\
+}
+		s/^  memset(MEM_ADDR(mem, d, n), val, n);$/  extern void flash_fill(void*, int, unsigned);\n  flash_fill(MEM_ADDR(mem, d, n), val, n);/' "$tmp"/isle-impl.h
+
 	if [[ $CHECKS != 1 ]]; then
+		# Float to int conversions: AVM2 does not need the range checks, which
+		# cost several branches each in the rasterizer.
+		sed -i '/^#define TRUNC_S(ut, st, ft, min, minop, max, x) *\\$/,/(ut)(st)(x))$/c\
+#define TRUNC_S(ut, st, ft, min, minop, max, x) ((ut)(st)(x))
+			/^#define TRUNC_U(ut, ft, max, x) *\\$/,/(ut)(x))$/c\
+#define TRUNC_U(ut, ft, max, x) ((ut)(x))
+			/^#define TRUNC_SAT_S(ut, st, ft, min, smin, minop, max, smax, x) *\\$/,/(ut)(st)(x))$/c\
+#define TRUNC_SAT_S(ut, st, ft, min, smin, minop, max, smax, x) ((ut)(st)(x))
+			/^#define TRUNC_SAT_U(ut, ft, max, smax, x) *\\$/,/(ut)(x))$/c\
+#define TRUNC_SAT_U(ut, ft, max, smax, x) ((ut)(x))' "$tmp"/isle-impl.h
 		sed -i 's/^#define MEMCHECK_DEFAULT32(mem, local_memory_size, a, t) *\\$/#define MEMCHECK_DEFAULT32(mem, local_memory_size, a, t) do {} while (0)\n#define UNUSED_MEMCHECK_(mem, local_memory_size, a, t) \\/' "$tmp"/*.[ch]
 	fi
 
@@ -98,17 +126,33 @@ build_swc() {
 	gcc -emit-swc=isle -o "$BUILD/isle.swc" "$obj"/*.o
 }
 
-build_swf() {
+compile_swf() {
+	local output="$1" main="$2"
+	shift 2
 	use_crossbridge
-	mkdir -p "$OUT"
-	"$TOOLS/flex-sdk/bin/mxmlc" \
+	mkdir -p "$(dirname "$output")"
+	"$TOOLS/flex-sdk/bin/mxmlc" "$@" \
 		-target-player=11.1 -swf-version=19 \
 		-library-path+="$BUILD/isle.swc" \
 		-static-link-runtime-shared-libraries=true \
 		-omit-trace-statements=false \
 		-default-script-limits 1000 60 \
-		-output "$OUT/isle.swf" \
-		"$ROOT/flash/host/Main.as"
+		-output "$output" \
+		"$main"
+}
+
+build_swf() {
+	compile_swf "$OUT/isle.swf" "$ROOT/flash/host/Main.as"
+}
+
+# One SWF holding the game files too, from what gamedata.sh imported.
+build_release() {
+	local gen="$BUILD/release/gen"
+	[[ -f $OUT/gamedata.txt ]] || die "no game files, run: make flash GAMEDATA=/path/to/your/LEGO/Island"
+	rm -rf "$gen"
+	python3 "$ROOT/scripts/flash/bake.py" stubs "$OUT" "$gen"
+	compile_swf "$gen/stub.swf" "$gen/Release.as" -source-path+="$ROOT/flash/host"
+	python3 "$ROOT/scripts/flash/bake.py" fill "$OUT" "$gen/stub.swf" "$BUILD/release/isle.swf"
 }
 
 mkdir -p "$BUILD"
@@ -117,6 +161,7 @@ case "${1:-all}" in
 	c) translate ;;
 	swc) build_swc ;;
 	swf) build_swf ;;
+	release) build_release ;;
 	all) build_wasm; translate; build_swc; build_swf ;;
 	*) die "unknown step $1" ;;
 esac

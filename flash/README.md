@@ -19,6 +19,12 @@ Keep the three together. Saved games are stored in a Flash shared object.
 `make flash-test` runs the same SWF on a private X server and writes a
 screenshot; it needs `Xvfb`.
 
+## Single-file build
+
+`make flash-release` writes `build/flash/release/isle.swf` with your imported
+game files inside (about 420 MB). It runs from any folder with no other files.
+It contains your copy of the game, so do not share or commit it.
+
 ## How it works
 
 The game is C++17 and the only C++ compiler that targets the Flash VM

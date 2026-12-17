@@ -14,7 +14,7 @@ TOOLS="$ROOT/.tools"
 # Playing uses the release projector, which is much faster. Tests need the debug
 # one for its trace log.
 PLAYER="$TOOLS/flash-win/flashplayer_32_sa.exe"
-DEBUG_PLAYER="$TOOLS/flash-win/flashplayer_32_sa_debug.exe"
+DEBUG_PLAYER="${DEBUG_PLAYER:-$TOOLS/flash-win/flashplayer_32_sa_debug.exe}"
 
 headless=0
 limit=60
