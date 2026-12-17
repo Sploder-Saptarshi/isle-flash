@@ -11,7 +11,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLS="$ROOT/.tools"
-PLAYER="$TOOLS/flash-win/flashplayer_32_sa_debug.exe"
+# Playing uses the release projector, which is much faster. Tests need the debug
+# one for its trace log.
+PLAYER="$TOOLS/flash-win/flashplayer_32_sa.exe"
+DEBUG_PLAYER="$TOOLS/flash-win/flashplayer_32_sa_debug.exe"
 
 headless=0
 limit=60
@@ -27,7 +30,10 @@ while [[ $# -gt 1 ]]; do
 done
 swf="$(realpath "${1:?usage: run.sh [--headless] SWF}")"
 
+# Tests get their own prefix: a shared wineserver would tie a game being played
+# to the hidden X display, and stopping a test would take the game down with it.
 export WINEPREFIX="$TOOLS/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+[[ $headless -eq 0 ]] || WINEPREFIX="$TOOLS/wine-test"
 [[ -d "$WINEPREFIX" ]] || wineboot -i >/dev/null 2>&1
 user_dir="$WINEPREFIX/drive_c/users/$USER"
 logs="$user_dir/AppData/Roaming/Macromedia/Flash Player/Logs"
@@ -49,7 +55,9 @@ disp=""
 for n in $(seq 90 180); do
 	[[ -e /tmp/.X11-unix/X$n || -e /tmp/.X$n-lock ]] || { disp=$n; break; }
 done
-"$TOOLS/xvfb/usr/bin/Xvfb" ":$disp" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
+xvfb="$TOOLS/xvfb/usr/bin/Xvfb"
+[[ -x $xvfb ]] || xvfb=Xvfb
+"$xvfb" ":$disp" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
 xvfb=$!
 player=""
 cleanup() {
@@ -61,7 +69,7 @@ cleanup() {
 trap 'cleanup || true' EXIT
 sleep 1
 
-DISPLAY=":$disp" wine "$PLAYER" "$(winepath -w "$swf")" >/dev/null 2>&1 &
+DISPLAY=":$disp" wine "$DEBUG_PLAYER" "$(winepath -w "$swf")" >/dev/null 2>&1 &
 player=$!
 
 status=2

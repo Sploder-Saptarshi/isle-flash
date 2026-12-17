@@ -14,9 +14,16 @@ void flash_trace(const char* p_str, int p_len)
 	AS3_Trace(s);
 }
 
-void wasm_rt_init(void) {}
-bool wasm_rt_is_initialized(void) { return 1; }
-void wasm_rt_free(void) {}
+void wasm_rt_init(void)
+{
+}
+bool wasm_rt_is_initialized(void)
+{
+	return 1;
+}
+void wasm_rt_free(void)
+{
+}
 
 const char* wasm_rt_strerror(wasm_rt_trap_t p_trap)
 {

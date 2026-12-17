@@ -1,0 +1,65 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index eb286ca8c..cd1f86ce2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3639,6 +3639,19 @@ if(NOT HAVE_SDL_STORAGE)
+     "${SDL3_SOURCE_DIR}/src/storage/generic/*.h"
+   )
+ endif()
++if(WASI)
++  set(HAVE_SDL_TIMERS TRUE)
++  set(HAVE_SDL_FSOPS TRUE)
++  set(SDL_TIMER_UNIX 1)
++  set(SDL_TIME_UNIX 1)
++  set(SDL_FSOPS_POSIX 1)
++  sdl_glob_sources(
++    "${SDL3_SOURCE_DIR}/src/timer/unix/*.c"
++    "${SDL3_SOURCE_DIR}/src/time/unix/*.c"
++    "${SDL3_SOURCE_DIR}/src/filesystem/posix/*.c"
++  )
++endif()
++
+ if(NOT HAVE_SDL_FSOPS)
+   set(SDL_FSOPS_DUMMY 1)
+   sdl_sources("${SDL3_SOURCE_DIR}/src/filesystem/dummy/SDL_sysfsops.c")
+@@ -3680,7 +3693,7 @@ endif()
+ # We always need to have threads and timers around
+ if(NOT HAVE_SDL_THREADS)
+   # The Emscripten and N-Gage platform has been carefully vetted to work without threads
+-  if(EMSCRIPTEN OR NGAGE)
++  if(EMSCRIPTEN OR NGAGE OR WASI)
+     set(SDL_THREADS_DISABLED 1)
+     sdl_glob_sources(
+       "${SDL3_SOURCE_DIR}/src/thread/generic/*.c"
+diff --git a/src/dynapi/SDL_dynapi.h b/src/dynapi/SDL_dynapi.h
+index 786d86ee4..bb3602bd5 100644
+--- a/src/dynapi/SDL_dynapi.h
++++ b/src/dynapi/SDL_dynapi.h
+@@ -43,7 +43,7 @@
+ #include "TargetConditionals.h"
+ #endif
+ 
+-#if defined(SDL_PLATFORM_PRIVATE) // probably not useful on private platforms.
++#if defined(SDL_PLATFORM_PRIVATE) || defined(__wasi__) // probably not useful on private platforms.
+ #define SDL_DYNAMIC_API 0
+ #elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE // probably not useful on iOS.
+ #define SDL_DYNAMIC_API 0
+diff --git a/src/filesystem/dummy/SDL_sysfilesystem.c b/src/filesystem/dummy/SDL_sysfilesystem.c
+index 2df8ec4f2..cc63d337f 100644
+--- a/src/filesystem/dummy/SDL_sysfilesystem.c
++++ b/src/filesystem/dummy/SDL_sysfilesystem.c
+@@ -51,6 +51,7 @@ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
+     return NULL;
+ }
+ 
++#ifndef __wasi__ // provided by the posix fsops
+ char *SDL_SYS_GetCurrentDirectory(void)
+ {
+     const char *base = SDL_GetBasePath();
+@@ -60,5 +61,6 @@ char *SDL_SYS_GetCurrentDirectory(void)
+ 
+     return SDL_strdup(base);
+ }
++#endif
+ 
+ #endif // SDL_FILESYSTEM_DUMMY || SDL_FILESYSTEM_DISABLED
