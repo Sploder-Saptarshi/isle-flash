@@ -37,3 +37,9 @@ LEGO1.DLL
 
 # Flatpak build dir
 **/flatpak-build/
+
+# Flash port: downloaded toolchain, built SWFs and user-supplied game data
+/.tools/
+/gamedata/
+*.swf
+*.swc
